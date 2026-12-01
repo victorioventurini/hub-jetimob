@@ -1,6 +1,7 @@
 // =============================================
 // MÓDULO TICKETS - TIPOS
 // =============================================
+import type { TicketSortColumn, TicketSortDirection } from './lib/ticketSorting';
 
 // ===========================================
 // ENUMS
@@ -367,6 +368,8 @@ export interface TicketFilters {
   overdue?: boolean;
   due_today?: boolean;
   search?: string;
+  sort?: TicketSortColumn;
+  order?: TicketSortDirection;
   // Pagination
   page?: number;
   pageSize?: number;

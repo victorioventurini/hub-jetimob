@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AlertCircle, Inbox } from "lucide-react";
@@ -8,11 +8,12 @@ import { TicketCard } from "../components/TicketCard";
 import { TicketFilters } from "../components/TicketFilters";
 import { parseResponsibleValue } from "../components/filters/TicketResponsibleSelect";
 import { EmptyState } from "@/components/ui/empty-state";
-import { useUrlState, useLocalSearch, parsers } from "@/shared/url";
+import { useUrlState, useUrlStates, useLocalSearch, parsers } from "@/shared/url";
 import { useExternalUser } from "@/modules/external/hooks/useExternalUser";
 import { useOptionalImpersonation } from "@/contexts/ImpersonationContext";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import type { TicketStatus, TicketType } from "../types";
+import { nextTicketSorting, ticketSortingSchema, type TicketSorting, type TicketSortColumn } from '../lib/ticketSorting';
 
 export default function TicketsListPage() {
   usePageTitle("Tickets", {
@@ -28,6 +29,10 @@ export default function TicketsListPage() {
   
   // URL State for filters
   const { value: search, setValue: setSearch } = useLocalSearch("q");
+  const { values: sorting, set: setSorting } = useUrlStates<TicketSorting>(ticketSortingSchema);
+  const handleSort = useCallback((column: TicketSortColumn) => {
+    setSorting(nextTicketSorting(sorting, column));
+  }, [sorting, setSorting]);
   
   const typeState = useUrlState<TicketType | "all">({ key: "type", defaultValue: "all" });
   const typeFilter = typeState.value;
@@ -96,7 +101,9 @@ export default function TicketsListPage() {
     search: search || undefined,
     overdue: showOverdue || undefined,
     due_today: showDueToday || undefined,
-  }), [typeFilter, statusFilter, categoryId, partnerId, parsedResponsible, search, showOverdue, showDueToday, includeClosed]);
+    sort: sorting.sort,
+    order: sorting.order,
+  }), [typeFilter, statusFilter, categoryId, partnerId, parsedResponsible, search, showOverdue, showDueToday, includeClosed, sorting.sort, sorting.order]);
 
   const { 
     data: tickets = [], 
@@ -173,7 +180,7 @@ export default function TicketsListPage() {
           </div>
           {/* Desktop: table */}
           <div className="hidden md:block">
-            <TicketsTable tickets={tickets} />
+            <TicketsTable tickets={tickets} sorting={sorting} onSort={handleSort} />
           </div>
         </>
       )}

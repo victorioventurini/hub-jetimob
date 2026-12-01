@@ -14,6 +14,7 @@ import { queryKeys } from "@/lib/queryKeys";
 import { TICKET_FIELDS, TICKET_STALE_TIME, DEFAULT_LIMIT } from "./ticketFieldDefinitions";
 import { fetchMessagesCounts, fetchMentions, normalizeTicketRelations } from "./ticketQueryUtils";
 import type { Ticket, TicketFilters } from "../types";
+import { parseTicketSort, parseTicketOrder, ticketOrderOptions } from '../lib/ticketSorting';
 
 // ===========================================
 // LIST QUERY
@@ -54,7 +55,8 @@ export function useTickets(filters?: TicketFilters) {
         .select(TICKET_FIELDS.ticketList)
         .eq("bu_id", buId)
         .is("deleted_at", null)
-        .order("created_at", { ascending: false })
+        .order(parseTicketSort(filters?.sort ?? 'created_at'), ticketOrderOptions(parseTicketOrder(filters?.order ?? 'desc')))
+        .order("id", { ascending: true })
         .limit(DEFAULT_LIMIT);
 
       // Durante impersonação, filtrar apenas tickets visíveis

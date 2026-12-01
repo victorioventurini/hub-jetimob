@@ -4,10 +4,12 @@
  * Uses canonical styles from colors.ts for type and status badges
  */
 
+import { memo } from "react";
 import { Link } from "react-router-dom";
 import { format, formatDistanceToNow, isPast, isToday } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
   Table,
@@ -17,14 +19,17 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { AlertTriangle, Clock, Building2 } from "lucide-react";
+import { AlertTriangle, Clock, Building2, ArrowUp, ArrowDown, ArrowUpDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TICKET_STATUS_STYLES, TICKET_TYPE_STYLES } from "@/lib/colors";
 import { StagnantBadge } from "./StagnantBadge";
 import type { Ticket, TicketStatus, TicketType } from "../types";
+import type { TicketSorting, TicketSortColumn } from '../lib/ticketSorting';
 
 interface TicketsTableProps {
   tickets: Ticket[];
+  sorting: TicketSorting;
+  onSort: (column: TicketSortColumn) => void;
 }
 
 const statusLabels: Record<TicketStatus, string> = {
@@ -40,21 +45,39 @@ const typeLabels: Record<TicketType, string> = {
   external: "Externo",
 };
 
-export function TicketsTable({ tickets }: TicketsTableProps) {
+export const TicketsTable = memo(function TicketsTable({ tickets, sorting, onSort }: TicketsTableProps) {
+  const sortHead = (column: TicketSortColumn, label: string, className?: string) => {
+    const active = sorting.sort === column;
+    const Icon = active ? (sorting.order === 'asc' ? ArrowUp : ArrowDown) : ArrowUpDown;
+    return (
+      <TableHead className={className} aria-sort={active ? (sorting.order === 'asc' ? 'ascending' : 'descending') : 'none'}>
+        <Button
+          variant="ghost"
+          size="sm"
+          className={cn('px-0 font-medium text-muted-foreground hover:bg-transparent', active && 'text-foreground')}
+          onClick={() => onSort(column)}
+          aria-label={`Ordenar por ${label}`}
+        >
+          {label}
+          <Icon aria-hidden="true" className="h-4 w-4" />
+        </Button>
+      </TableHead>
+    );
+  };
   return (
     <div className="rounded-md border">
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead className="w-[300px]">Título</TableHead>
+            {sortHead('title', 'Título', 'w-[300px]')}
             <TableHead>Tipo</TableHead>
-            <TableHead>Status</TableHead>
+            {sortHead('status', 'Status')}
             <TableHead>Categoria</TableHead>
             <TableHead>Criado por</TableHead>
             <TableHead>Responsável</TableHead>
-            <TableHead>Criado em</TableHead>
-            <TableHead>Prazo</TableHead>
-            <TableHead className="text-right">Atualizado</TableHead>
+            {sortHead('created_at', 'Criado em')}
+            {sortHead('expected_due_at', 'Prazo')}
+            {sortHead('updated_at', 'Atualizado', 'text-right')}
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -200,4 +223,4 @@ export function TicketsTable({ tickets }: TicketsTableProps) {
       </Table>
     </div>
   );
-}
+});
