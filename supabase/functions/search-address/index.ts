@@ -32,7 +32,7 @@ import {
   parseRequestBody,
   formatValidationErrors,
 } from "../_shared/validation.ts";
-import { corsHeaders } from "../_shared/middleware.ts";
+import { corsHeaders, validateAuth } from "../_shared/middleware.ts";
 import { errorResponse, serviceUnavailableResponse, internalErrorResponse } from "../_shared/response.ts";
 
 // Get Google Maps API key from integrations config
@@ -67,6 +67,12 @@ serve(async (req) => {
   // Handle CORS preflight
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
+  }
+
+  const requestId = req.headers.get("x-correlation-id") || crypto.randomUUID();
+  const authResult = await validateAuth(req, requestId);
+  if (authResult instanceof Response) {
+    return authResult;
   }
 
   try {

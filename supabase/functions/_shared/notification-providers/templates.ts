@@ -67,14 +67,35 @@ export function renderTemplate(template: string, variables: Record<string, unkno
   return result;
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function sanitizeEmailHref(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    return escapeHtml(trimmed);
+  }
+  return "";
+}
+
 /**
  * Convert markdown to simple HTML (basic conversion for email)
  */
 export function markdownToHtml(markdown: string): string {
-  return markdown
+  return escapeHtml(markdown)
     .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>")
     .replace(/\*(.*?)\*/g, "<em>$1</em>")
-    .replace(/\[(.*?)\]\((.*?)\)/g, '<a href="$2">$1</a>')
+    .replace(/\[(.*?)\]\((.*?)\)/g, (_match, label: string, rawUrl: string) => {
+      const decodedUrl = rawUrl.replace(/&amp;/g, "&");
+      const safeHref = sanitizeEmailHref(decodedUrl);
+      return safeHref ? `<a href="${safeHref}">${label}</a>` : label;
+    })
     .replace(/\n\n/g, "</p><p>")
     .replace(/\n/g, "<br>")
     .replace(/^(.+)$/, "<p>$1</p>");
@@ -92,6 +113,8 @@ export function buildNotificationEmailHtmlFromTemplate(
   // URLs já absolutas inalteradas. Evita duplicação caso o caller passe uma URL
   // já absolutizada por engano.
   const ctaHref = absolutizeUrl(contextUrl);
+  const safeCtaHref = sanitizeEmailHref(ctaHref);
+  const safeSubject = escapeHtml(subject);
   const bodyHtml = markdownToHtml(body);
 
   return `
@@ -107,15 +130,15 @@ export function buildNotificationEmailHtmlFromTemplate(
           <h1 style="margin: 0; color: #18181b; font-size: 24px; font-weight: 600;">Next</h1>
         </div>
         
-        <h2 style="color: #18181b; font-size: 18px; margin-bottom: 16px;">${subject}</h2>
+        <h2 style="color: #18181b; font-size: 18px; margin-bottom: 16px;">${safeSubject}</h2>
         
         <div style="color: #3f3f46; font-size: 16px; line-height: 1.6; margin-bottom: 32px;">
           ${bodyHtml}
         </div>
         
-        ${ctaHref ? `
+        ${safeCtaHref ? `
         <div style="text-align: center; margin-bottom: 32px;">
-          <a href="${ctaHref}" style="display: inline-block; background-color: #379eff; color: white; text-decoration: none; padding: 14px 32px; border-radius: 8px; font-weight: 600; font-size: 16px;">
+          <a href="${safeCtaHref}" style="display: inline-block; background-color: #379eff; color: white; text-decoration: none; padding: 14px 32px; border-radius: 8px; font-weight: 600; font-size: 16px;">
             Ver no Next
           </a>
         </div>

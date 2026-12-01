@@ -16,6 +16,7 @@ export async function loadCollaboratorSessionData(
     .from('okr_wizard_sessions')
     .select('id, reflection_data, summary_sent_at, status, started_by, cycle_id')
     .eq('id', sessionId)
+    .eq('bu_id', buId)
     .single();
 
   if (sessionError || !session) throw new Error(`Session not found: ${sessionId}`);

@@ -144,7 +144,7 @@ async function loadQbrPostData(
   recipientAuthIds: string[];
 }> {
   const [sessionResult, buResult, areasResult, adminsResult] = await Promise.all([
-    serviceClient.from('okr_wizard_sessions').select('id, reflection_data, summary_sent_at, status').eq('id', sessionId).single(),
+    serviceClient.from('okr_wizard_sessions').select('id, reflection_data, summary_sent_at, status').eq('id', sessionId).eq('bu_id', buId).single(),
     serviceClient.from('bu_units').select('name').eq('id', buId).single(),
     serviceClient.from('areas').select('leader_user_id, co_leader_user_id').eq('bu_id', buId).eq('status', 'active').is('deleted_at', null),
     serviceClient.from('bu_members').select('user_id').eq('bu_id', buId).in('role_in_bu', ['admin', 'super_admin']),
@@ -263,9 +263,9 @@ Linguagem executiva, sem burocracia.`,
 
 serve(async (req) => {
   const mw = await withMiddleware(req, {
-    requireAuth: false,
+    requireAuth: true,
     requireBu: true,
-    validateBuAccess: false,
+    validateBuAccess: true,
     logRequest: true,
   });
 
@@ -289,7 +289,7 @@ serve(async (req) => {
     // Idempotency
     const { data: session } = await serviceClient
       .from('okr_wizard_sessions').select('id, summary_sent_at, status')
-      .eq('id', sessionId).single();
+      .eq('id', sessionId).eq('bu_id', buId).single();
 
     if (!session) return successResponse({ skipped: true, reason: 'session_not_found' });
     if (session.summary_sent_at) {
@@ -352,7 +352,8 @@ serve(async (req) => {
 
     await serviceClient.from('okr_wizard_sessions')
       .update({ summary_sent_at: new Date().toISOString() })
-      .eq('id', sessionId);
+      .eq('id', sessionId)
+      .eq('bu_id', buId);
 
     logRequestCompletion(ctx, 'success');
     return successResponse({ success: true, recipientCount: recipientAuthIds.length, sessionId });

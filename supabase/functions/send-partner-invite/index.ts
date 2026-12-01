@@ -35,11 +35,26 @@ interface TemplateResolution {
   is_bu_override: boolean;
 }
 
-function renderTemplate(template: string, variables: Record<string, unknown>): string {
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function renderTemplate(
+  template: string,
+  variables: Record<string, unknown>,
+  options: { escapeValues?: boolean } = {}
+): string {
   let result = template;
   for (const [key, value] of Object.entries(variables)) {
     const placeholder = `{{${key}}}`;
-    result = result.split(placeholder).join(String(value ?? ""));
+    const raw = String(value ?? "");
+    const rendered = options.escapeValues ? escapeHtml(raw) : raw;
+    result = result.split(placeholder).join(rendered);
   }
   // Remove any unresolved placeholders
   result = result.replace(/\{\{\w+\}\}/g, "");
@@ -83,6 +98,28 @@ const handler = withErrorHandling(async (req: Request, requestId: string): Promi
   const buIdError = validateUUID(bu_id, 'bu_id', requestId);
   if (buIdError) return buIdError;
 
+  // Authorize caller: must be platform admin, BU admin, or have partner management permission in target BU
+  const [{ data: isPlatformAdmin }, { data: isBuAdmin }, { data: callerProfile }] = await Promise.all([
+    supabase.rpc("is_platform_admin", { _user_id: user.id }),
+    supabase.rpc("is_bu_admin", { p_user_id: user.id, p_bu_id: bu_id }),
+    supabase.from("profiles").select("id").eq("user_id", user.id).maybeSingle(),
+  ]);
+
+  let canInvite = Boolean(isPlatformAdmin) || Boolean(isBuAdmin);
+  if (!canInvite && callerProfile?.id) {
+    const { data: hasPartnerPerm } = await supabase.rpc("has_permission", {
+      p_user_id: callerProfile.id,
+      p_bu_id: bu_id,
+      p_permission_key: "tickets.partners.manage:bu",
+    });
+    canInvite = Boolean(hasPartnerPerm);
+  }
+  if (!canInvite) {
+    return createErrorResponse("FORBIDDEN", requestId, {
+      message: "Sem permissão para convidar contatos parceiros nesta unidade de negócio",
+    });
+  }
+
   console.log(`[${requestId}] Processing invite for contact ${contact_id} in BU ${bu_id}`);
 
   // Fetch contact details (global contact model)
@@ -92,6 +129,7 @@ const handler = withErrorHandling(async (req: Request, requestId: string): Promi
       id,
       name,
       email,
+      bu_id,
       external_company:external_companies(id, name)
     `)
     .eq("id", contact_id)
@@ -105,7 +143,7 @@ const handler = withErrorHandling(async (req: Request, requestId: string): Promi
     });
   }
 
-  // Verify contact has association with the specified BU
+  // Strictly verify contact has an active association with the specified BU
   const { data: assoc, error: assocError } = await supabase
     .from("partner_contact_bu_associations")
     .select("id, is_active")
@@ -114,9 +152,12 @@ const handler = withErrorHandling(async (req: Request, requestId: string): Promi
     .is("deleted_at", null)
     .maybeSingle();
 
-  if (assocError) {
-    console.warn(`[${requestId}] Could not verify BU association:`, assocError);
-    // Continue anyway - might be legacy contact with bu_id directly
+  const hasValidAssociation = Boolean(assoc && assoc.is_active) || contact.bu_id === bu_id;
+  if (assocError || !hasValidAssociation) {
+    console.warn(`[${requestId}] Contact ${contact_id} is not actively associated with BU ${bu_id}`);
+    return createErrorResponse("FORBIDDEN", requestId, {
+      message: "Contato não está associado ativamente a esta unidade de negócio",
+    });
   }
 
   // Fetch BU details separately
@@ -126,7 +167,7 @@ const handler = withErrorHandling(async (req: Request, requestId: string): Promi
     .eq("id", bu_id)
     .single();
 
-  const contactData = contact as { external_company?: { name?: string } | null };
+  const contactData = contact as { name: string; email: string; external_company?: { name?: string } | null };
   const buName = buData?.name || "Next";
   const companyName = contactData.external_company?.name || "Empresa Parceira";
 
@@ -164,10 +205,10 @@ const handler = withErrorHandling(async (req: Request, requestId: string): Promi
       <html>
       <head><meta charset="utf-8"></head>
       <body style="font-family: sans-serif; padding: 20px;">
-        <h2>Olá, ${contactData.name}!</h2>
-        <p>Você foi convidado(a) por <strong>${inviterName}</strong> para acessar o Next como parceiro externo da empresa <strong>${companyName}</strong>.</p>
-        <p>Acesse: <a href="${accessUrl}">${accessUrl}</a></p>
-        <p>Use o e-mail <strong>${contactData.email}</strong> para fazer login.</p>
+        <h2>Olá, ${escapeHtml(contactData.name)}!</h2>
+        <p>Você foi convidado(a) por <strong>${escapeHtml(inviterName)}</strong> para acessar o Next como parceiro externo da empresa <strong>${escapeHtml(companyName)}</strong>.</p>
+        <p>Acesse: <a href="${escapeHtml(accessUrl)}">${escapeHtml(accessUrl)}</a></p>
+        <p>Use o e-mail <strong>${escapeHtml(contactData.email)}</strong> para fazer login.</p>
       </body>
       </html>
     `;
@@ -183,8 +224,8 @@ const handler = withErrorHandling(async (req: Request, requestId: string): Promi
       access_url: accessUrl,
     };
 
-    subject = renderTemplate(template.subject || subject, variables);
-    body_html = renderTemplate(template.body, variables);
+    subject = renderTemplate(template.subject || subject, variables, { escapeValues: false });
+    body_html = renderTemplate(template.body, variables, { escapeValues: true });
   }
 
   // Send email
@@ -205,7 +246,7 @@ const handler = withErrorHandling(async (req: Request, requestId: string): Promi
     });
   }
 
-  console.log(`[${requestId}] Email sent successfully to ${contactData.email} via ${result.provider}`);
+  console.log(`[${requestId}] Partner invite email sent successfully for contact ${contact_id} via ${result.provider}`);
 
   return new Response(
     JSON.stringify({ 

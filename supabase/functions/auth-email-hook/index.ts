@@ -38,6 +38,58 @@ import { corsHeaders } from "../_shared/middleware.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const AUTH_HOOK_SECRET = Deno.env.get("SEND_EMAIL_HOOK_SECRET") || Deno.env.get("AUTH_HOOK_SECRET") || "";
+
+function isAllowedRedirectUrl(candidate: string | undefined): boolean {
+  if (!candidate) return false;
+  try {
+    const url = new URL(candidate);
+    const host = url.hostname.toLowerCase();
+    if (url.protocol === "https:") {
+      return (
+        host === "jetimob.com" ||
+        host.endsWith(".jetimob.com") ||
+        host === "next-jetimob.lovable.app" ||
+        /^id-preview--[a-z0-9-]+\.lovable\.app$/.test(host)
+      );
+    }
+    return url.protocol === "http:" && (host === "localhost" || host === "127.0.0.1");
+  } catch {
+    return false;
+  }
+}
+
+async function verifyHookRequest(req: Request, rawBody: string): Promise<boolean> {
+  // 1. Accept internal service role bearer token
+  const authHeader = req.headers.get("Authorization") ?? "";
+  const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (bearer && bearer === SUPABASE_SERVICE_ROLE_KEY) {
+    return true;
+  }
+
+  // 2. Accept Standard Webhooks HMAC-SHA256 signature from Supabase Auth Hook
+  if (!AUTH_HOOK_SECRET) return false;
+  const webhookId = req.headers.get("webhook-id");
+  const webhookTimestamp = req.headers.get("webhook-timestamp");
+  const webhookSignature = req.headers.get("webhook-signature");
+  if (!webhookId || !webhookTimestamp || !webhookSignature) return false;
+
+  const secretBase64 = AUTH_HOOK_SECRET.replace(/^v1,whsec_/, "").replace(/^whsec_/, "");
+  const secretBytes = Uint8Array.from(atob(secretBase64), (c) => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey(
+    "raw",
+    secretBytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const signedContent = `${webhookId}.${webhookTimestamp}.${rawBody}`;
+  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(signedContent));
+  const expectedSig = btoa(String.fromCharCode(...new Uint8Array(mac)));
+
+  const signatures = webhookSignature.split(" ").map((s) => s.replace(/^v1,/, ""));
+  return signatures.includes(expectedSig);
+}
 
 interface AuthEmailPayload {
   user: {
@@ -115,9 +167,18 @@ const handler = async (req: Request): Promise<Response> => {
   }
 
   try {
-    const payload: AuthEmailPayload = await req.json();
-    
-    console.log("Received auth email hook payload for:", payload.user?.email);
+    const rawBody = await req.text();
+    const verified = await verifyHookRequest(req, rawBody);
+    if (!verified) {
+      return new Response(
+        JSON.stringify({ error: { http_code: 401, message: "Unauthorized" } }),
+        { status: 401, headers: { "Content-Type": "application/json", ...corsHeaders } }
+      );
+    }
+
+    const payload: AuthEmailPayload = JSON.parse(rawBody);
+    const domainForLog = payload.user?.email?.split("@")[1]?.toLowerCase() || "unknown";
+    console.log("Received auth email hook payload for domain:", domainForLog);
 
     // Guard: Validate payload structure before destructuring
     if (!payload.user?.email || !payload.email_data?.token_hash) {
@@ -138,6 +199,13 @@ const handler = async (req: Request): Promise<Response> => {
 
     const { user, email_data } = payload;
     const { token_hash, redirect_to, email_action_type } = email_data;
+
+    if (!isAllowedRedirectUrl(redirect_to)) {
+      return new Response(
+        JSON.stringify({ error: { http_code: 400, message: "Invalid redirect_to origin" } }),
+        { status: 400, headers: { "Content-Type": "application/json", ...corsHeaders } }
+      );
+    }
 
     // Validate email domain against BU allowed domains
     const { allowed, buName } = await isEmailDomainAllowed(user.email);
@@ -162,7 +230,7 @@ const handler = async (req: Request): Promise<Response> => {
     // Construct the magic link URL
     const magicLink = `${SUPABASE_URL}/auth/v1/verify?token=${token_hash}&type=${email_action_type}&redirect_to=${encodeURIComponent(redirect_to)}`;
 
-    console.log("Constructed magic link for:", user.email, "BU:", buName);
+    console.log("Constructed magic link for domain:", domainForLog, "BU:", buName);
 
     // Get display name - always use first name only for greetings
     const fullName = user.user_metadata?.first_name || 
@@ -204,7 +272,7 @@ const handler = async (req: Request): Promise<Response> => {
       );
     }
 
-    console.log(`Email sent successfully via ${result.provider} to: ${user.email}`);
+    console.log(`Email sent successfully via ${result.provider} for domain: ${domainForLog}`);
 
     return new Response(JSON.stringify({ success: true, provider: result.provider }), {
       status: 200,

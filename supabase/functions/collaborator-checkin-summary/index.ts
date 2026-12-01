@@ -31,9 +31,9 @@ function formatDate(date: Date): string {
 
 serve(async (req) => {
   const mw = await withMiddleware(req, {
-    requireAuth: false,
+    requireAuth: true,
     requireBu: true,
-    validateBuAccess: false,
+    validateBuAccess: true,
     logRequest: true,
   });
 
@@ -60,6 +60,7 @@ serve(async (req) => {
       .from('okr_wizard_sessions')
       .select('id, summary_sent_at, status')
       .eq('id', sessionId)
+      .eq('bu_id', buId)
       .single();
 
     if (sessionError || !session) {
@@ -159,7 +160,8 @@ serve(async (req) => {
     const { error: updateError } = await serviceClient
       .from('okr_wizard_sessions')
       .update({ summary_sent_at: new Date().toISOString() })
-      .eq('id', sessionId);
+      .eq('id', sessionId)
+      .eq('bu_id', buId);
 
     if (updateError) console.error(`[${requestId}] Failed to mark summary sent:`, updateError);
 

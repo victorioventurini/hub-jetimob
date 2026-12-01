@@ -151,9 +151,9 @@ async function loadQbrPreData(
   leaderAuthId: string | null;
 }> {
   const [sessionResult, buResult, teamResult] = await Promise.all([
-    serviceClient.from('okr_wizard_sessions').select('id, reflection_data, summary_sent_at, status').eq('id', sessionId).single(),
+    serviceClient.from('okr_wizard_sessions').select('id, reflection_data, summary_sent_at, status').eq('id', sessionId).eq('bu_id', buId).single(),
     serviceClient.from('bu_units').select('name').eq('id', buId).single(),
-    serviceClient.from('teams').select('name, leader_user_id').eq('id', teamId).single(),
+    serviceClient.from('teams').select('name, leader_user_id').eq('id', teamId).eq('bu_id', buId).single(),
   ]);
 
   const buName = buResult.data?.name || 'Empresa';
@@ -266,9 +266,9 @@ Linguagem executiva, sem burocracia.`,
 
 serve(async (req) => {
   const mw = await withMiddleware(req, {
-    requireAuth: false,
+    requireAuth: true,
     requireBu: true,
-    validateBuAccess: false,
+    validateBuAccess: true,
     logRequest: true,
   });
 
@@ -291,10 +291,13 @@ serve(async (req) => {
 
     // Idempotency check
     const { data: session } = await serviceClient
-      .from('okr_wizard_sessions').select('id, summary_sent_at, status')
-      .eq('id', sessionId).single();
+      .from('okr_wizard_sessions').select('id, summary_sent_at, status, team_id')
+      .eq('id', sessionId).eq('bu_id', buId).single();
 
     if (!session) return successResponse({ skipped: true, reason: 'session_not_found' });
+    if (session.team_id && session.team_id !== teamId) {
+      return errorResponse('Session does not belong to the specified team', 403, { requestId });
+    }
     if (session.summary_sent_at) {
       console.log(`[${requestId}] Summary already sent at ${session.summary_sent_at}`);
       return successResponse({ skipped: true, reason: 'already_sent' });
@@ -413,7 +416,8 @@ serve(async (req) => {
     // Mark idempotency
     await serviceClient.from('okr_wizard_sessions')
       .update({ summary_sent_at: new Date().toISOString() })
-      .eq('id', sessionId);
+      .eq('id', sessionId)
+      .eq('bu_id', buId);
 
     logRequestCompletion(ctx, 'success');
     return successResponse({ success: true, recipientCount: recipientIds.length, sessionId });

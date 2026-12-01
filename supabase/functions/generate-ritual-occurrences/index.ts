@@ -176,11 +176,19 @@ Deno.serve(async (req) => {
       return errorResponse("cadence_id is required", 400, "MISSING_PARAM");
     }
 
-    const { serviceClient, buId } = context;
+    const { serviceClient, buId, user } = context;
     if (!buId) {
       return errorResponse("bu_id is required", 400, "MISSING_BU");
     }
 
+    // Restrict ritual occurrence generation/rebuilds to platform admins or BU admins
+    const [{ data: isPlatformAdmin }, { data: isBuAdmin }] = await Promise.all([
+      serviceClient.rpc("is_platform_admin", { _user_id: user!.id }),
+      serviceClient.rpc("is_bu_admin", { p_user_id: user!.id, p_bu_id: buId }),
+    ]);
+    if (!isPlatformAdmin && !isBuAdmin) {
+      return errorResponse("Forbidden: admin access required to manage ritual occurrences", 403, "FORBIDDEN");
+    }
     // Fetch cadence
     const { data: cadence, error: cadenceErr } = await serviceClient
       .from("ritual_cadences")

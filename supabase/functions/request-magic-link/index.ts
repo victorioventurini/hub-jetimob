@@ -17,12 +17,36 @@ import {
 import { corsHeaders } from "../_shared/middleware.ts";
 import { createServiceClient, getSupabaseUrl, getSupabaseServiceKey } from "../_shared/client.ts";
 import { isInternalEmail } from "../_shared/internal-domains.ts";
+import { SITE_URL } from "../_shared/constants.ts";
 
 interface MagicLinkRequest {
   email: string;
   redirectTo: string;
 }
 
+/**
+ * Allowlist of trusted redirect origins for magic-link callbacks.
+ * Prevents open-redirect / token_hash exfiltration to attacker-controlled domains.
+ */
+function isAllowedRedirectOrigin(url: URL): boolean {
+  const host = url.hostname.toLowerCase();
+  if (url.protocol === "https:") {
+    if (host === "jetimob.com" || host.endsWith(".jetimob.com")) return true;
+    if (host === "next-jetimob.lovable.app") return true;
+    if (/^id-preview--[a-z0-9-]+\.lovable\.app$/.test(host)) return true;
+    try {
+      const siteOrigin = new URL(SITE_URL).origin;
+      if (url.origin === siteOrigin) return true;
+    } catch {
+      // ignore malformed SITE_URL
+    }
+    return false;
+  }
+  if (url.protocol === "http:" && (host === "localhost" || host === "127.0.0.1")) {
+    return true;
+  }
+  return false;
+}
 /**
  * URL_DETONATION_DOMAINS
  *
@@ -194,7 +218,7 @@ async function getEmailBu(email: string): Promise<{ allowed: boolean; buName: st
         );
         
         if (firstActiveBu?.bu) {
-          console.log(`Partner contact: ${emailLower} (${company.name})`);
+          console.log(`Partner contact domain: ${domain} (${company.name})`);
           return { allowed: true, buName: firstActiveBu.bu.name, isPartnerContact: true };
         }
       }
@@ -202,7 +226,7 @@ async function getEmailBu(email: string): Promise<{ allowed: boolean; buName: st
       // Fallback: check legacy bu_id field (already fetched)
       const legacyBu = partnerContact.legacy_bu as unknown as { id: string; name: string; status: string } | null;
       if (legacyBu?.status === 'active') {
-        console.log(`Partner contact (legacy): ${emailLower}`);
+        console.log(`Partner contact (legacy) domain: ${domain}`);
         return { allowed: true, buName: legacyBu.name, isPartnerContact: true };
       }
     }
@@ -235,11 +259,11 @@ async function getEmailBu(email: string): Promise<{ allowed: boolean; buName: st
       if (allowedDomains.some((d: string) => d.toLowerCase() === domain)) {
         // Domain matches - use pre-fetched profile check
         if (!profileResult.data || profileResult.data.length === 0) {
-          console.warn(`Internal user ${emailLower} - NO profile - DENIED`);
+          console.warn(`Internal user domain ${domain} - NO profile - DENIED`);
           return { allowed: false, buName: null, isPartnerContact: false };
         }
 
-        console.log(`Internal user: ${emailLower}`);
+        console.log(`Internal user domain: ${domain}`);
         return { allowed: true, buName: bu.name, isPartnerContact: false };
       }
     }
@@ -276,6 +300,23 @@ const handler = withErrorHandling(async (req: Request, requestId: string): Promi
     });
   }
 
+  // Validate redirectTo origin against allowlist before generating token
+  let redirectUrl: URL;
+  try {
+    redirectUrl = new URL(redirectTo);
+  } catch {
+    return createErrorResponse("INVALID_FORMAT", requestId, {
+      message: "URL de redirecionamento inválida",
+      details: { field: "redirectTo" },
+    });
+  }
+  if (!isAllowedRedirectOrigin(redirectUrl)) {
+    console.warn(`[${requestId}] Rejected untrusted redirectTo origin: ${redirectUrl.origin}`);
+    return createErrorResponse("FORBIDDEN", requestId, {
+      message: "Origem de redirecionamento não autorizada",
+    });
+  }
+
   // Create Supabase admin client using centralized factory
   const supabaseAdmin = createClient(getSupabaseUrl(), getSupabaseServiceKey(), {
     auth: {
@@ -289,14 +330,15 @@ const handler = withErrorHandling(async (req: Request, requestId: string): Promi
   
   if (!allowed) {
     const domain = email.split('@')[1] || 'unknown';
-    console.warn(`[${requestId}] Unauthorized email attempted: ${email}, domain: ${domain}`);
+    console.warn(`[${requestId}] Unauthorized login attempted for domain: ${domain}`);
     return createErrorResponse("FORBIDDEN", requestId, {
       message: `O email ${email} não está autorizado para acesso ao Next.`,
     });
   }
 
   const userType = isPartnerContact ? "partner contact" : "internal user";
-  console.log(`[${requestId}] Generating magic link for ${email} (BU: ${buName}, type: ${userType})`);
+  const emailDomain = email.split('@')[1] || 'unknown';
+  console.log(`[${requestId}] Generating magic link for domain ${emailDomain} (BU: ${buName}, type: ${userType})`);
 
   // Generate magic link using admin API
   const { data: linkData, error: linkError } = await supabaseAdmin.auth.admin.generateLink({
@@ -314,10 +356,6 @@ const handler = withErrorHandling(async (req: Request, requestId: string): Promi
     });
   }
 
-  // Build callback URL with token_hash as query param to survive SendGrid click tracking.
-  // For domains protected by URL detonation gateways, route to /auth/confirm
-  // (manual confirmation page) instead of /auth/callback (auto-verify).
-  const redirectUrl = new URL(redirectTo);
   const nextPath = resolveNextValue(redirectUrl);
 
   const useConfirm = shouldUseConfirmFlow(email);
@@ -341,7 +379,7 @@ const handler = withErrorHandling(async (req: Request, requestId: string): Promi
   }
 
   const magicLink = callbackUrl.toString();
-  console.log(`[${requestId}] Magic link generated for: ${email} (flow: ${useConfirm ? "confirm" : "auto"})`);
+  console.log(`[${requestId}] Magic link generated for domain ${emailDomain} (flow: ${useConfirm ? "confirm" : "auto"})`);
 
   // Get display name from email
   const displayName = email.split('@')[0].split('.')[0];
@@ -367,7 +405,7 @@ const handler = withErrorHandling(async (req: Request, requestId: string): Promi
     });
   }
 
-  console.log(`[${requestId}] Magic link sent successfully to: ${email}`);
+  console.log(`[${requestId}] Magic link sent successfully to domain ${emailDomain}`);
 
   return new Response(JSON.stringify({ 
     success: true, 

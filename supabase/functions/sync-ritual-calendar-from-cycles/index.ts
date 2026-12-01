@@ -57,7 +57,16 @@ Deno.serve(async (req) => {
   try {
     const body = await req.json().catch(() => ({}));
     const rebuildMode: RebuildMode = body.rebuild_mode === 'incremental' ? 'incremental' : 'full';
-    const { serviceClient, buId } = context;
+    const { serviceClient, buId, user } = context;
+
+    // Restrict ritual calendar sync to platform admins or BU admins
+    const [{ data: isPlatformAdmin }, { data: isBuAdmin }] = await Promise.all([
+      serviceClient.rpc('is_platform_admin', { _user_id: user!.id }),
+      serviceClient.rpc('is_bu_admin', { p_user_id: user!.id, p_bu_id: buId! }),
+    ]);
+    if (!isPlatformAdmin && !isBuAdmin) {
+      return errorResponse('Forbidden: admin access required to sync ritual calendar', 403, 'FORBIDDEN');
+    }
 
     const { data: quarterCycles, error: cycleErr } = await serviceClient
       .from('cycles')

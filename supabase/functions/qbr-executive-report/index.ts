@@ -269,6 +269,7 @@ serve(async (req: Request) => {
   const mw = await withMiddleware(req, {
     requireAuth: true,
     requireBu: true,
+    validateBuAccess: true,
   });
 
   if (!mw.success) return mw.error!;

@@ -47,6 +47,44 @@ const handler = async (req: Request): Promise<Response> => {
 
   const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
+  // Authenticate caller: require service role key, valid x-cron-secret, or platform admin JWT
+  const authHeader = req.headers.get("Authorization") ?? "";
+  const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  const cronSecretHeader = req.headers.get("x-cron-secret") ?? "";
+
+  let isAuthorized = bearerToken !== "" && bearerToken === SUPABASE_SERVICE_ROLE_KEY;
+
+  if (!isAuthorized && cronSecretHeader) {
+    const { data: cronCfg } = await supabase
+      .from("hub_integrations_global_config")
+      .select("config_encrypted, is_enabled_global")
+      .eq("integration_key", "cron-job")
+      .maybeSingle();
+    const expectedSecret = (cronCfg?.config_encrypted as { cron_secret?: string } | null)?.cron_secret;
+    if (cronCfg?.is_enabled_global && expectedSecret && cronSecretHeader === expectedSecret) {
+      isAuthorized = true;
+    }
+  }
+
+  if (!isAuthorized && bearerToken) {
+    const { data: userData } = await supabase.auth.getUser(bearerToken);
+    if (userData?.user) {
+      const { data: isPlatformAdmin } = await supabase.rpc("is_platform_admin", {
+        _user_id: userData.user.id,
+      });
+      if (Boolean(isPlatformAdmin)) {
+        isAuthorized = true;
+      }
+    }
+  }
+
+  if (!isAuthorized) {
+    return new Response(
+      JSON.stringify({ success: false, correlation_id: correlationId, error: "Unauthorized" }),
+      { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
+  }
+
   try {
     // Call the SECURITY DEFINER function to evaluate health
     const { data: result, error: evalError } = await supabase

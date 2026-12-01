@@ -39,8 +39,8 @@ export async function loadTeamData(
     kpisResult,
     krMetricsResult,
   ] = await Promise.all([
-    serviceClient.from('teams').select('id, name').eq('id', teamId).single(),
-    serviceClient.from('cycles').select('id, name, type, start_date, end_date').eq('id', cycleId).single(),
+    serviceClient.from('teams').select('id, name').eq('id', teamId).eq('bu_id', buId).single(),
+    serviceClient.from('cycles').select('id, name, type, start_date, end_date').eq('id', cycleId).eq('bu_id', buId).single(),
     serviceClient.from('bu_units').select('name').eq('id', buId).single(),
     serviceClient.from('user_team_memberships').select('profiles!inner(user_id)').eq('team_id', teamId),
     serviceClient
@@ -103,6 +103,7 @@ export async function loadTeamData(
     .from('teams')
     .select('profiles!leader_user_id(user_id)')
     .eq('id', teamId)
+    .eq('bu_id', buId)
     .single();
   const leaderProfile = (teamLeader as unknown as { profiles: { user_id: string | null } | null } | null)?.profiles;
   if (leaderProfile?.user_id) memberAuthIds.push(leaderProfile.user_id);
@@ -257,6 +258,7 @@ export async function loadSessionDecisions(
     .from('okr_wizard_sessions')
     .select('reflection_data')
     .eq('id', sessionId)
+    .eq('bu_id', buId)
     .single();
 
   if (!session?.reflection_data) return [];

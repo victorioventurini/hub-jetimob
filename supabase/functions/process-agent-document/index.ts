@@ -44,6 +44,15 @@ serve(async (req) => {
   }
 
   try {
+    const authHeader = req.headers.get("Authorization") ?? "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!token) {
+      return new Response(
+        JSON.stringify({ error: "Unauthorized" }),
+        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
     const { documentId } = await req.json();
 
     if (!documentId) {
@@ -58,16 +67,18 @@ serve(async (req) => {
     
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
-    // Update status to processing
-    await supabase
-      .from("ai_agent_documents")
-      .update({ status: "processing" })
-      .eq("id", documentId);
+    const { data: authData, error: authError } = await supabase.auth.getUser(token);
+    if (authError || !authData?.user) {
+      return new Response(
+        JSON.stringify({ error: "Unauthorized" }),
+        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
 
-    // Get document info
+    // Get document info and parent agent scope BEFORE mutating
     const { data: doc, error: docError } = await supabase
       .from("ai_agent_documents")
-      .select("id, agent_id, name, file_url, file_type, file_size, status")
+      .select("id, agent_id, name, file_url, file_type, file_size, status, agent:ai_agents!inner(id, scope, bu_id)")
       .eq("id", documentId)
       .single();
 
@@ -79,6 +90,31 @@ serve(async (req) => {
       );
     }
 
+    // Verify caller has admin authority over the document's agent
+    const agent = (doc as unknown as { agent: { id: string; scope: string; bu_id: string | null } }).agent;
+    const { data: isPlatformAdmin } = await supabase.rpc("is_platform_admin", {
+      _user_id: authData.user.id,
+    });
+    let canManage = Boolean(isPlatformAdmin);
+    if (!canManage && agent?.scope === "bu" && agent.bu_id) {
+      const { data: isBuAdmin } = await supabase.rpc("is_bu_admin", {
+        p_user_id: authData.user.id,
+        p_bu_id: agent.bu_id,
+      });
+      canManage = Boolean(isBuAdmin);
+    }
+    if (!canManage) {
+      return new Response(
+        JSON.stringify({ error: "Forbidden" }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    // Update status to processing
+    await supabase
+      .from("ai_agent_documents")
+      .update({ status: "processing" })
+      .eq("id", documentId);
     console.log("Processing document:", doc.name, "Type:", doc.file_type);
 
     // Download file from storage

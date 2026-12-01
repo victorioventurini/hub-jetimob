@@ -15,6 +15,7 @@ export async function loadMbrSessionData(
       .from('okr_wizard_sessions')
       .select('id, reflection_data, summary_sent_at, status')
       .eq('id', sessionId)
+      .eq('bu_id', buId)
       .single(),
     serviceClient
       .from('bu_units')

@@ -243,6 +243,51 @@ const handler = async (req: Request): Promise<Response> => {
 
   const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
+  // Authenticate caller: accept service role key, valid x-cron-secret, or authenticated admin user
+  const authHeader = req.headers.get("Authorization") ?? "";
+  const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  const cronSecretHeader = req.headers.get("x-cron-secret") ?? "";
+
+  let isAuthorized = bearerToken !== "" && bearerToken === SUPABASE_SERVICE_ROLE_KEY;
+
+  if (!isAuthorized && cronSecretHeader) {
+    const { data: cronCfg } = await supabase
+      .from("hub_integrations_global_config")
+      .select("config_encrypted, is_enabled_global")
+      .eq("integration_key", "cron-job")
+      .maybeSingle();
+    const expectedSecret = (cronCfg?.config_encrypted as { cron_secret?: string } | null)?.cron_secret;
+    if (cronCfg?.is_enabled_global && expectedSecret && cronSecretHeader === expectedSecret) {
+      isAuthorized = true;
+    }
+  }
+
+  if (!isAuthorized && bearerToken) {
+    const { data: userData } = await supabase.auth.getUser(bearerToken);
+    if (userData?.user) {
+      const [{ data: isPlatformAdmin }, { data: adminMemberships }] = await Promise.all([
+        supabase.rpc("is_platform_admin", { _user_id: userData.user.id }),
+        supabase
+          .from("bu_user_memberships")
+          .select("id")
+          .eq("user_id", userData.user.id)
+          .is("deleted_at", null)
+          .in("role_in_bu", ["admin", "super_admin"])
+          .limit(1),
+      ]);
+      if (Boolean(isPlatformAdmin) || (adminMemberships && adminMemberships.length > 0)) {
+        isAuthorized = true;
+      }
+    }
+  }
+
+  if (!isAuthorized) {
+    return new Response(
+      JSON.stringify({ error: "Unauthorized" }),
+      { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
+  }
+
   try {
     const { data: outboxItems, error: fetchError } = await supabase
       .from("notification_outbox")

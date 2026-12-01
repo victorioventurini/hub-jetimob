@@ -48,7 +48,7 @@ const DEFAULT_MODEL = "google/gemini-2.5-flash";
 interface ChatRequest {
   bu_id: string;
   thread_id?: string;
-  messages: Array<{ role: "user" | "assistant" | "system"; content: string }>;
+  messages: Array<{ role: "user" | "assistant"; content: string }>;
   model?: string;
 }
 
@@ -71,6 +71,16 @@ serve(async (req) => {
       return errorResponse("messages required", 400, { requestId, error: "MESSAGES_REQUIRED" });
     }
 
+    const ALLOWED_ROLES = new Set(["user", "assistant"]);
+    for (const m of body.messages) {
+      if (!m || !ALLOWED_ROLES.has(m.role) || typeof m.content !== "string") {
+        return errorResponse("Invalid message role or content", 400, {
+          requestId,
+          error: "INVALID_MESSAGE_ROLE",
+        });
+      }
+    }
+
     // Optional gate via bu_ia_config
     const { data: iaConfig } = await serviceClient
       .from("bu_ia_config")
@@ -86,7 +96,7 @@ serve(async (req) => {
     const llmMessages: LLMMessage[] = [
       { role: "system", content: SYSTEM_PROMPT },
       ...body.messages.map((m) => ({
-        role: m.role as LLMMessage["role"],
+        role: (m.role === "assistant" ? "assistant" : "user") as LLMMessage["role"],
         content: m.content,
       })),
     ];

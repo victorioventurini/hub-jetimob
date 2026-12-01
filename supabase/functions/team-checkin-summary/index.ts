@@ -23,9 +23,9 @@ import type { TeamCheckinSummaryRequest, AgentContextData, PendingUpdate } from 
 
 serve(async (req) => {
   const mw = await withMiddleware(req, {
-    requireAuth: false,
+    requireAuth: true,
     requireBu: true,
-    validateBuAccess: false,
+    validateBuAccess: true,
     logRequest: true,
   });
 
@@ -51,13 +51,17 @@ serve(async (req) => {
     // Idempotency
     const { data: session, error: sessionError } = await serviceClient
       .from('okr_wizard_sessions')
-      .select('id, summary_sent_at, status')
+      .select('id, summary_sent_at, status, team_id')
       .eq('id', sessionId)
+      .eq('bu_id', buId)
       .single();
 
     if (sessionError || !session) {
       console.warn(`[${requestId}] Session not found: ${sessionId}`);
       return successResponse({ skipped: true, reason: 'session_not_found' });
+    }
+    if (session.team_id && session.team_id !== teamId) {
+      return errorResponse('Session does not belong to the specified team', 403, { requestId });
     }
     if (session.summary_sent_at) {
       console.log(`[${requestId}] Summary already sent at ${session.summary_sent_at}`);
@@ -131,7 +135,8 @@ serve(async (req) => {
     const { error: updateError } = await serviceClient
       .from('okr_wizard_sessions')
       .update({ summary_sent_at: new Date().toISOString() })
-      .eq('id', sessionId);
+      .eq('id', sessionId)
+      .eq('bu_id', buId);
 
     if (updateError) console.error(`[${requestId}] Failed to mark summary sent:`, updateError);
 
